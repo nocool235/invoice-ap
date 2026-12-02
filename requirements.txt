@@ -1,0 +1,11 @@
+anthropic>=1.11
+google-genai>=1.0
+fastapi>=0.115
+uvicorn>=0.30
+python-multipart>=0.0.9
+pydantic>=2.7
+python-dotenv>=1.0
+pypdf>=5.0,<7.2  # 7.2 changed table text layout; breaks the offline regex extractor
+reportlab>=4.0
+Pillow>=10.0
+pytest>=8.0

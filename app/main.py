@@ -1,0 +1,178 @@
+"""FastAPI app: upload/sample runs, SSE live view, dashboard + PO APIs, static UI.
+
+    uvicorn app.main:app --reload
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import uuid
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import config, db
+from .pipeline.runner import STAGES, bus, start_run
+
+SAMPLES = [
+    {"file": "happy_path.pdf", "title": "Clean invoice, exact PO", "expect": "APPROVE",
+     "desc": "Sharma Office Supplies, PO-2041, everything reconciles"},
+    {"file": "split_po_part3.pdf", "title": "Split PO — 3rd invoice", "expect": "HOLD",
+     "desc": "Kaveri Logistics, PO-2043 already billed twice, overruns balance"},
+    {"file": "near_duplicate.pdf", "title": "Near-duplicate number", "expect": "HOLD",
+     "desc": "Bluepeak IT, 'INV1042' vs already-paid 'INV-1042'"},
+    {"file": "scanned_no_po.pdf", "title": "Scanned, no PO number", "expect": "HOLD",
+     "desc": "Ganga Packaging, image-only PDF, AI infers the PO"},
+    {"file": "bad_math.pdf", "title": "Totals don't reconcile", "expect": "REJECT",
+     "desc": "Deccan Facility Mgmt, lines ≠ subtotal by ₹10,000"},
+    {"file": "unknown_vendor.pdf", "title": "Unapproved vendor", "expect": "REJECT",
+     "desc": "Orion Trading Co., not in vendor master"},
+]
+MAX_UPLOAD = 20 * 1024 * 1024
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    db.init()
+    config.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    yield
+
+
+app = FastAPI(title="Invoice Decision Engine", lifespan=lifespan)
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True, "mode": "ai" if config.ai_enabled() else "offline", "model": config.MODEL}
+
+
+@app.get("/api/config")
+def get_config():
+    return {
+        "mode": "ai" if config.ai_enabled() else "offline", "model": config.MODEL,
+        "po_tolerance_pct": config.PO_TOLERANCE_PCT, "rounding_tolerance": config.ROUNDING_TOLERANCE,
+        "max_invoice_age_days": config.MAX_INVOICE_AGE_DAYS,
+        "vendor_match_threshold": config.VENDOR_MATCH_THRESHOLD,
+        "confidence_threshold": config.CONFIDENCE_THRESHOLD,
+        "critical_fields": config.CRITICAL_FIELDS, "non_critical_fields": config.NON_CRITICAL_FIELDS,
+        "stages": [{"key": k, "name": n, "desc": d} for k, n, d in STAGES],
+    }
+
+
+@app.get("/api/samples")
+def samples():
+    return [s for s in SAMPLES if (config.INVOICE_DIR / s["file"]).exists()]
+
+
+class SampleReq(BaseModel):
+    file: str
+
+
+@app.post("/api/runs/sample")
+def run_sample(req: SampleReq):
+    names = {s["file"] for s in SAMPLES}
+    if req.file not in names:
+        raise HTTPException(404, "Unknown sample")
+    path = config.INVOICE_DIR / req.file
+    if not path.exists():
+        raise HTTPException(404, "Sample file missing — run scripts/generate_data.py")
+    return {"run_id": start_run(str(path), req.file)}
+
+
+@app.post("/api/runs")
+async def run_upload(file: UploadFile = File(...)):
+    data = await file.read()
+    if len(data) > MAX_UPLOAD:
+        raise HTTPException(413, "File too large (20 MB max)")
+    if not data.startswith(b"%PDF"):
+        raise HTTPException(400, "That file is not a PDF")
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", file.filename or "upload.pdf")[:80]
+    config.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    path = config.UPLOAD_DIR / f"{uuid.uuid4().hex[:8]}_{safe}"
+    path.write_bytes(data)
+    return {"run_id": start_run(str(path), safe)}
+
+
+@app.get("/api/runs")
+def runs(decision: str | None = Query(None)):
+    return {"runs": db.list_runs(decision), "stats": db.stats()}
+
+
+@app.get("/api/runs/{run_id}")
+def run_detail(run_id: str):
+    run = db.get_run(run_id)
+    if not run:
+        raise HTTPException(404, "Run not found")
+    run.pop("file_path", None)
+    return run
+
+
+@app.get("/api/runs/{run_id}/pdf")
+def run_pdf(run_id: str):
+    run = db.get_run(run_id)
+    if not run or not run.get("file_path"):
+        raise HTTPException(404, "Run not found")
+    return FileResponse(run["file_path"], media_type="application/pdf")
+
+
+@app.get("/api/runs/{run_id}/events")
+async def run_events(run_id: str):
+    """SSE stream. Live runs stream from the event bus; finished runs (e.g. after a
+    server restart) are replayed from the database."""
+    if not bus.known(run_id):
+        run = db.get_run(run_id)
+        if not run:
+            raise HTTPException(404, "Run not found")
+
+        async def replay():
+            yield _sse({"type": "run", "run_id": run_id, "filename": run["filename"], "mode": run["mode"],
+                        "stages": [{"key": k, "name": n, "desc": d} for k, n, d in STAGES]})
+            for s in run["stages"]:
+                yield _sse({"type": "stage", "idx": s["idx"], "key": s["key"], "status": s["status"],
+                            "duration_ms": s["duration_ms"], "summary": s["summary"], "output": s["output"]})
+            if run["result"]:
+                yield _sse({"type": "decision", "duration_ms": run["duration_ms"], **run["result"]})
+            yield _sse({"type": "end"})
+
+        return StreamingResponse(replay(), media_type="text/event-stream")
+
+    async def live():
+        offset = 0
+        while True:
+            events, done = bus.read(run_id, offset)
+            for e in events:
+                yield _sse(e)
+            offset += len(events)
+            if done and not events:
+                break
+            await asyncio.sleep(0.12)
+
+    return StreamingResponse(live(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+def _sse(obj: dict) -> str:
+    return f"data: {json.dumps(obj, default=str, ensure_ascii=False)}\n\n"
+
+
+@app.get("/api/pos")
+def pos():
+    return {"pos": db.purchase_orders(), "vendors": db.vendors()}
+
+
+@app.post("/api/reset")
+def reset():
+    db.reset()
+    return {"ok": True}
+
+
+@app.get("/")
+def index():
+    return FileResponse(config.STATIC_DIR / "index.html")
+
+
+app.mount("/static", StaticFiles(directory=config.STATIC_DIR), name="static")

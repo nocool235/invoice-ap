@@ -1,0 +1,9 @@
+po_number,vendor,description,amount,remaining_balance,status
+PO-2041,Sharma Office Supplies Pvt Ltd,Office stationery & printer consumables (Q4),150000,150000,open
+PO-2042,Nimbus Cloud Services Pvt Ltd,Cloud hosting - annual commitment,600000,450000,open
+PO-2043,Kaveri Logistics LLP,"Inbound freight, Chennai DC (Oct-Dec)",300000,110000,open
+PO-2044,Bluepeak IT Solutions Pvt Ltd,Laptop AMC & on-site support,240000,169200,open
+PO-2045,Ganga Packaging Industries,Corrugated shipping boxes (3-ply / 5-ply),95000,95000,open
+PO-2046,Ganga Packaging Industries,Stretch film & BOPP packing tape,40000,40000,open
+PO-2047,Deccan Facility Management Pvt Ltd,Housekeeping services - Hyderabad office,250000,250000,open
+PO-2048,Sharma Office Supplies Pvt Ltd,Office furniture - 3rd floor fit-out,320000,0,closed

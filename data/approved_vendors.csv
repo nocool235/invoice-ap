@@ -1,0 +1,7 @@
+vendor_id,vendor_name,gstin,state,payment_terms,status
+V001,Sharma Office Supplies Pvt Ltd,07AABCS1234F1Z5,Delhi,Net 30,active
+V002,Nimbus Cloud Services Pvt Ltd,29AAECN5678K1Z2,Karnataka,Net 45,active
+V003,Kaveri Logistics LLP,33AAKFK2345L1Z8,Tamil Nadu,Net 30,active
+V004,Bluepeak IT Solutions Pvt Ltd,27AAFCB9012M1Z4,Maharashtra,Net 30,active
+V005,Ganga Packaging Industries,09AAGFG3456N1Z1,Uttar Pradesh,Net 15,active
+V006,Deccan Facility Management Pvt Ltd,36AAHCD7890P1Z6,Telangana,Net 30,active
