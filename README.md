@@ -155,6 +155,6 @@ The repo includes a `Dockerfile` and `railway.json`, so it can be hosted anywher
 Notes:
 - Run a single instance only. Live run updates are held in memory, and the database is SQLite.
 - Plan for about 1 GB of RAM, because local OCR of a scanned PDF briefly peaks near 600 MB (the app alone uses about 120 MB).
-- On a machine with less than 1 GB (for example Render's free 512 MB plan), the app turns OCR off by itself so it doesn't crash. Scanned invoices are then still read by the AI, but always held for a person to check. `OCR_ENABLED=1` or `0` forces OCR on or off.
+- On a machine with less than 1 GB (for example Render's free 512 MB plan), OCR switches to a low-memory mode: 150 DPI, page images up to 1200 px, one thread. That peaks around 360 MB and reads the samples just as well. Under about 480 MB, OCR turns off so it can't crash the server. `OCR_ENABLED=1/0` and `OCR_LOW_MEMORY=1/0` override this.
 - The deploy log prints one `Startup:` line saying whether the AI and OCR are on.
 - The first build takes a few minutes, mostly to install the OCR packages.

@@ -35,7 +35,13 @@ def _get_engine():
     with _lock:
         if _engine is None:
             from rapidocr_onnxruntime import RapidOCR
-            _engine = RapidOCR()
+            if config.OCR_LOW_MEMORY:
+                # ~350 MB peak instead of ~600 MB: smaller page image, one thread, and no
+                # upside-down-text model (scans arrive the right way up; deskew handles tilt).
+                _engine = RapidOCR(max_side_len=config.OCR_MAX_SIDE, use_cls=False,
+                                   intra_op_num_threads=config.OCR_THREADS, inter_op_num_threads=1)
+            else:
+                _engine = RapidOCR()
         return _engine
 
 

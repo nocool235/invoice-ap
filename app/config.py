@@ -51,7 +51,11 @@ CRITICAL_FIELDS = ("vendor_name", "invoice_number", "total")          # missing 
 NON_CRITICAL_FIELDS = ("invoice_date", "currency", "subtotal", "line_items")  # missing => HOLD
 
 # --- OCR for scanned PDFs (local; RapidOCR + pypdfium2) -----------------------
-OCR_MIN_MEMORY_MB = 1024   # OCR of one scanned page peaks around 600 MB
+# Peak memory of the whole app while OCR reads one scanned page (measured):
+#   full quality (200 DPI, images up to 2000 px, all CPU cores)   ~600 MB
+#   low-memory   (150 DPI, images up to 1200 px, one thread)      ~350 MB, same values read
+OCR_FULL_MEMORY_MB = 1024   # at or above this limit: full quality
+OCR_MIN_MEMORY_MB = 480     # below this: OCR off (it could crash the server)
 
 
 def _memory_limit_mb() -> int | None:
@@ -66,9 +70,11 @@ def _memory_limit_mb() -> int | None:
     return None
 
 
-# OCR_ENABLED=1 / 0 forces it on / off. Unset: on, unless the machine has under ~1 GB of RAM
-# (e.g. Render's free 512 MB plan), where running OCR would crash the server.
+# OCR_ENABLED=1 / 0 forces it on / off. Unset: on, unless the machine has under ~480 MB.
+# OCR_LOW_MEMORY=1 / 0 forces the low-memory settings. Unset: used on machines under 1 GB
+# (e.g. Render's free 512 MB plan), so OCR fits instead of crashing the server.
 _ocr_env = os.getenv("OCR_ENABLED", "").strip().lower()
+_low_env = os.getenv("OCR_LOW_MEMORY", "").strip().lower()
 MEMORY_LIMIT_MB = _memory_limit_mb()
 if _ocr_env:
     OCR_ENABLED = _ocr_env not in ("0", "false", "no", "off")
@@ -76,8 +82,15 @@ if _ocr_env:
 else:
     OCR_ENABLED = MEMORY_LIMIT_MB is None or MEMORY_LIMIT_MB >= OCR_MIN_MEMORY_MB
     OCR_DISABLED_REASON = "" if OCR_ENABLED else (
-        f"only {MEMORY_LIMIT_MB} MB of memory; OCR needs about {OCR_MIN_MEMORY_MB} MB")
-OCR_DPI = int(os.getenv("OCR_DPI", "200"))         # 200 reads cleaner than 300 on the samples
+        f"only {MEMORY_LIMIT_MB} MB of memory; OCR needs at least {OCR_MIN_MEMORY_MB} MB")
+if _low_env:
+    OCR_LOW_MEMORY = _low_env not in ("0", "false", "no", "off")
+else:
+    OCR_LOW_MEMORY = MEMORY_LIMIT_MB is not None and MEMORY_LIMIT_MB < OCR_FULL_MEMORY_MB
+# 200 DPI reads cleaner than 300 on the samples; 150 is the low-memory setting.
+OCR_DPI = int(os.getenv("OCR_DPI", "150" if OCR_LOW_MEMORY else "200"))
+OCR_MAX_SIDE = 1200 if OCR_LOW_MEMORY else 2000    # RapidOCR shrinks larger page images to this
+OCR_THREADS = 1 if OCR_LOW_MEMORY else -1          # -1 = all cores (each thread has its own buffers)
 OCR_MAX_PAGES = int(os.getenv("OCR_MAX_PAGES", "3"))
 OCR_FIELD_CONFIDENCE = 0.75   # offline OCR+regex fields are below CONFIDENCE_THRESHOLD => always HOLD
 

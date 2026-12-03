@@ -57,7 +57,7 @@ async def lifespan(_app):
         print(f"WARNING: local OCR is off ({why}). "
               "Scanned invoices can't be read offline or cross-checked, so they will be HELD.", flush=True)
     print(f"Startup: AI {'on (' + config.MODEL + ')' if config.ai_enabled() else 'OFF - no API key found'}; "
-          f"OCR {'on' if ocr.available() else 'off'}; memory limit "
+          f"OCR {('on (low-memory mode)' if config.OCR_LOW_MEMORY else 'on') if ocr.available() else 'off'}; memory limit "
           f"{str(config.MEMORY_LIMIT_MB) + ' MB' if config.MEMORY_LIMIT_MB else 'none'}", flush=True)
     yield
 
@@ -85,7 +85,7 @@ async def password_gate(request: Request, call_next):
 @app.get("/api/health")
 def health():
     return {"ok": True, "mode": "ai" if config.ai_enabled() else "offline", "model": config.MODEL,
-            "ocr": ocr.available()}
+            "ocr": ocr.available(), "ocr_low_memory": ocr.available() and config.OCR_LOW_MEMORY}
 
 
 @app.get("/api/config")
