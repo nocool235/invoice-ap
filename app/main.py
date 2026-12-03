@@ -5,13 +5,15 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
+import secrets
 import re
 import uuid
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -47,6 +49,23 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="Invoice Decision Engine", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def password_gate(request: Request, call_next):
+    """When APP_PASSWORD is set, every page and API needs it (HTTP Basic, any username).
+    /api/health stays open so the host's health check works."""
+    if not config.APP_PASSWORD or request.url.path == "/api/health":
+        return await call_next(request)
+    try:
+        scheme, _, token = request.headers.get("authorization", "").partition(" ")
+        password = base64.b64decode(token).decode().partition(":")[2] if scheme.lower() == "basic" else ""
+    except Exception:
+        password = ""
+    if secrets.compare_digest(password.encode(), config.APP_PASSWORD.encode()):
+        return await call_next(request)
+    return Response("Password required", status_code=401,
+                    headers={"WWW-Authenticate": 'Basic realm="Invoice Desk"'})
 
 
 @app.get("/api/health")

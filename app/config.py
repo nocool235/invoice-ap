@@ -12,9 +12,11 @@ load_dotenv(ROOT / ".env")
 
 DATA_DIR = ROOT / "data"
 INVOICE_DIR = DATA_DIR / "invoices"
-UPLOAD_DIR = DATA_DIR / "uploads"
+UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR", DATA_DIR / "uploads"))
 STATIC_DIR = ROOT / "static"
 DB_PATH = Path(os.getenv("DB_PATH", DATA_DIR / "app.db"))
+# Optional shared password for the whole site (HTTP Basic auth; any username). Set it when deployed.
+APP_PASSWORD = os.getenv("APP_PASSWORD", "").strip()
 
 # --- AI -------------------------------------------------------------------
 # Provider: "gemini" or "anthropic". Default: Gemini if GEMINI_API_KEY is set, else Anthropic.

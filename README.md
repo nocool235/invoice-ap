@@ -133,3 +133,21 @@ Talking point: "Claude is good at reading messy documents. I don't want a model 
 ## What I'd build next
 
 Human release and override for held invoices (with a reason code), so held amounts reserve PO balance. Three-way match against goods receipts. An email inbox listener. Vendor-specific extraction memory. Bank-detail change detection.
+
+## Deploying (Railway)
+
+The repo includes a `Dockerfile` and `railway.json`, so it can be hosted anywhere that runs Docker. These steps use Railway.
+
+1. Push the code to GitHub. In Railway, choose **New Project → Deploy from GitHub repo** and pick this repo. Railway finds the Dockerfile on its own.
+2. **Add a Volume** to the service and mount it at `/data`. The database and uploaded PDFs are kept there, so they survive redeploys.
+3. In **Variables**, set:
+   - `GEMINI_API_KEY`: your key.
+   - `APP_PASSWORD`: a shared password. The browser asks for it, and any username works. Without it, anyone with the URL can spend your AI credits or reset the data.
+   - `DB_PATH=/data/app.db`
+   - `UPLOAD_DIR=/data/uploads`
+4. Under **Settings → Networking**, choose **Generate Domain** and open it.
+
+Notes:
+- Run a single instance only. Live run updates are held in memory, and the database is SQLite.
+- Plan for about 1 GB of RAM, because local OCR of a scanned PDF briefly peaks near 650 MB.
+- The first build takes a few minutes, mostly to install the OCR packages.
