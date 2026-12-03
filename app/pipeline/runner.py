@@ -15,7 +15,7 @@ from .decide import ai_explanation, decide, next_steps, reasons, template_explan
 from .extract import extract
 from .match import match_po
 from .rules import match_vendor, run_rules
-from .validate import validate
+from .validate import cross_check, validate
 
 STAGES = [
     ("extract", "Extract", "Read the PDF into structured fields"),
@@ -116,12 +116,14 @@ def _run(run_id: str, file_path: str, filename: str, pace: bool) -> None:
     # 1. EXTRACT -----------------------------------------------------------
     def do_extract():
         r = extract(file_path)
+        ctx["doc_text"] = r.pop("doc_text", "")   # used by the cross-check; too bulky to store per stage
         ctx["extract"] = r
         ctx["inv"] = r["data"]
         if r["data"] is None:
             return "failed", r["warnings"][-1], r
         d = r["data"]
-        src = {"ai": f"{config.PROVIDER.title()} ({config.MODEL})", "pypdf-regex": "pypdf text layer + regex (offline)"}[r["method"]]
+        src = {"ai": f"{config.PROVIDER.title()} ({config.MODEL})", "pypdf-regex": "pypdf text layer + regex (offline)",
+               "ocr-regex": "local OCR + regex (offline)"}[r["method"]]
         nf = d.get("fields_not_found") or []
         summary = (f"{'Scanned' if r['scanned'] else 'Digital'} PDF read by {src}: "
                    f"{len(d.get('line_items') or [])} line item(s)"
@@ -142,7 +144,10 @@ def _run(run_id: str, file_path: str, filename: str, pace: bool) -> None:
     else:
         # 2. VALIDATE ------------------------------------------------------
         def do_validate():
-            cs = validate(inv, ctx["today"])
+            ex = ctx.get("extract") or {}
+            cs = validate(inv, ctx["today"], scanned=bool(ex.get("scanned")))
+            if ex.get("method") == "ai":  # regex output trivially matches its own source text
+                cs.append(cross_check(inv, ctx.get("doc_text", ""), ex.get("text_source")))
             ctx["v_checks"] = cs
             return _status(cs), _summary(cs), {"checks": cs}
 

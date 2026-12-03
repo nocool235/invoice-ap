@@ -232,7 +232,7 @@ function extractBody(r) {
   const warn = (r.warnings || []).map((w) => `<div class="callout warn">${esc(w)}</div>`).join("");
   if (!r.data) return warn;
   const d = r.data, c = d.confidence || {};
-  const src = ["ai", "claude"].includes(r.method) ? `AI${r.llm ? ` (${esc(r.llm.model)}, ${ms(r.llm.latency_ms)}, ${r.llm.input_tokens}+${r.llm.output_tokens} tokens)` : ""}` : "pypdf text layer + regex (offline)";
+  const src = ["ai", "claude"].includes(r.method) ? `AI${r.llm ? ` (${esc(r.llm.model)}, ${ms(r.llm.latency_ms)}, ${r.llm.input_tokens}+${r.llm.output_tokens} tokens)` : ""}` : r.method === "ocr-regex" ? `Local OCR + regex (offline${r.ocr ? `, ${r.ocr.boxes} text boxes, mean score ${r.ocr.mean_score}` : ""})` : "pypdf text layer + regex (offline)";
   const row = (label, val, conf) => `<tr><td>${label}</td><td>${val ?? '<span class="tag amber">not found</span>'}</td><td class="num">${confHTML(conf)}</td></tr>`;
   const lines = (d.line_items || []).map((li) => `<tr><td>${esc(li.description)}</td><td class="num">${li.quantity ?? "—"}</td><td class="num">${inr(li.unit_price)}</td><td class="num">${inr(li.line_total)}</td></tr>`).join("");
   return `${warn}

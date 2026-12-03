@@ -1,7 +1,8 @@
 """Stage 1 - EXTRACT.
 
-Primary: Claude reads the PDF (text or scanned image) and fills a strict schema.
-Fallback (no API key / API failure): pypdf text layer + regex, text PDFs only.
+Primary: the AI model reads the PDF (text or scanned image) and fills a strict schema.
+Fallback (no API key / API failure): pypdf text layer + regex for digital PDFs,
+local OCR (ocr.py) + regex for scans.
 Either way the output has the same shape, so later stages don't care."""
 from __future__ import annotations
 
@@ -10,7 +11,7 @@ import re
 from pypdf import PdfReader
 
 from .. import config
-from . import llm
+from . import llm, ocr
 from .schemas import InvoiceExtraction
 from .util import parse_amount, parse_date
 
@@ -42,10 +43,24 @@ def text_layer(path) -> str:
 
 
 def extract(path) -> dict:
-    """Returns {'data': <InvoiceExtraction dict> | None, 'method', 'scanned', 'warnings', 'llm'}."""
+    """Returns {'data': <InvoiceExtraction dict> | None, 'method', 'scanned', 'warnings', 'llm',
+    'text_source', 'ocr', 'doc_text'}.
+
+    doc_text is the document's own text (pypdf text layer, or local OCR for scans). It is
+    the independent reference the AI extraction is cross-checked against, and the input
+    to the offline regex extractor. The runner keeps it out of the stored stage output."""
     text = text_layer(path)
     has_text = len(text.strip()) >= 40
     warnings: list[str] = []
+    ocr_info = None
+    text_source = "text-layer" if has_text else None
+    if not has_text:
+        o = ocr.ocr_pdf(path)
+        if o is not None:
+            ocr_info = {k: v for k, v in o.items() if k != "text"}
+            if len(o["text"].strip()) >= 40:
+                text, text_source = o["text"], "ocr"
+    base = {"scanned": not has_text, "text_source": text_source, "ocr": ocr_info, "doc_text": text if text_source else ""}
 
     if config.ai_enabled():
         try:
@@ -55,17 +70,34 @@ def extract(path) -> dict:
                 effort=config.EXTRACTION_EFFORT)
             data = parsed.model_dump()
             data["fields_not_found"] = sorted(set(data.get("fields_not_found") or []) | _missing(data))
-            return {"data": data, "method": "ai", "scanned": not has_text,
-                    "warnings": warnings, "llm": meta}
+            return {**base, "data": data, "method": "ai", "warnings": warnings, "llm": meta}
         except llm.LLMError as e:
-            warnings.append(f"AI extraction failed ({e}); fell back to text-layer parsing.")
+            warnings.append(f"AI extraction failed ({e}); fell back to "
+                            f"{'OCR' if text_source == 'ocr' else 'text-layer'} parsing.")
 
-    if not has_text:
-        return {"data": None, "method": "none", "scanned": True, "llm": None,
-                "warnings": warnings + ["Document has no text layer (scanned image) and AI extraction "
-                                        "is unavailable — needs AI extraction or manual keying."]}
-    data = regex_extract(text)
-    return {"data": data, "method": "pypdf-regex", "scanned": False, "warnings": warnings, "llm": None}
+    if text_source == "text-layer":
+        return {**base, "data": regex_extract(text), "method": "pypdf-regex", "warnings": warnings, "llm": None}
+    if text_source == "ocr":
+        data = regex_extract(text)
+        # OCR + regex on a scan is the least reliable path: mark every found field below the
+        # confidence threshold so the invoice is always held for a human to verify.
+        data["confidence"] = {k: (min(v, config.OCR_FIELD_CONFIDENCE) if v else v)
+                              for k, v in data["confidence"].items()}
+        data["document_quality"] = "scanned"
+        data["notes"] = (f"Extracted offline by local OCR (RapidOCR, mean box score {ocr_info['mean_score']}) "
+                         "+ regex. Verify against the PDF.")
+        return {**base, "data": data, "method": "ocr-regex", "warnings": warnings, "llm": None}
+
+    # No text layer and no OCR text
+    if ocr_info is None and not ocr.available():
+        why = "local OCR is not installed/enabled"
+    elif ocr_info is None:
+        why = "the file could not be rendered (it may be corrupt)"
+    else:
+        why = "OCR found no readable text"
+    return {**base, "data": None, "method": "none", "llm": None,
+            "warnings": warnings + [f"Document has no text layer, {why}, and AI extraction is unavailable — "
+                                    "check the file, or key the invoice in manually."]}
 
 
 def _missing(data: dict) -> set[str]:
@@ -94,13 +126,19 @@ def _is_num(s: str) -> bool:
     return re.fullmatch(_NUM, s.strip()) is not None
 
 
+_DOC_TITLE = re.compile(r"(?:(?:tax|gst|proforma|pro-forma|commercial|retail|sales)\s+)?(?:invoice|bill)"
+                        r"(?:\s+of\s+supply)?|cash\s+memo|(?:original|duplicate|triplicate)(?:\s+for\s+\w+)?"
+                        r"|(?:invoice\s*)?\(?(?:original|duplicate|triplicate)[^)]*\)?|page\s+\d+(?:\s+of\s+\d+)?", re.I)
+
+
 def regex_extract(text: str) -> dict:
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     conf: dict[str, float] = {}
 
-    vendor = lines[0] if lines else None
+    # Vendor = first line that isn't a document title ("TAX INVOICE", "ORIGINAL FOR RECIPIENT"...).
+    vendor = next((ln for ln in lines[:6] if not _DOC_TITLE.fullmatch(ln.strip(" :-|"))), None)
     if vendor and vendor.isupper():
-        vendor = vendor.title().replace("Llp", "LLP").replace("Pvt", "Pvt")
+        vendor = vendor.title().replace("Llp", "LLP")
     conf["vendor_name"] = 0.9 if vendor else 0.0
 
     gstin = re.search(r"\b\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]\b", text)
@@ -126,7 +164,7 @@ def regex_extract(text: str) -> dict:
     po_number = f"PO-{po.group(1)}" if po else None
     conf["po_number"] = 0.9 if po_number else 0.0
 
-    currency = "INR" if re.search(r"\bINR\b|Rs\.?|₹", text) else None
+    currency = "INR" if re.search(r"\bINR\b|\bRs\b|₹|\brupees?\b", text, re.I) else None
     conf["currency"] = 0.9 if currency else 0.0
 
     # Totals block: label line followed by value (same line or next line)

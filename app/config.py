@@ -21,7 +21,7 @@ DB_PATH = Path(os.getenv("DB_PATH", DATA_DIR / "app.db"))
 _GEMINI_KEY = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
 PROVIDER = (os.getenv("LLM_PROVIDER") or ("gemini" if _GEMINI_KEY else "anthropic")).strip().lower()
 if PROVIDER == "gemini":
-    MODEL = os.getenv("GEMINI_MODEL", "gemini-3.6-flash")
+    MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 else:
     MODEL = os.getenv("CLAUDE_MODEL", "claude-opus-5-5")
 EXTRACTION_EFFORT = os.getenv("EXTRACTION_EFFORT", "medium")
@@ -47,6 +47,12 @@ PO_SUGGESTION_MIN_CONFIDENCE = 0.6
 
 CRITICAL_FIELDS = ("vendor_name", "invoice_number", "total")          # missing => REJECT
 NON_CRITICAL_FIELDS = ("invoice_date", "currency", "subtotal", "line_items")  # missing => HOLD
+
+# --- OCR for scanned PDFs (local; RapidOCR + pypdfium2) -----------------------
+OCR_ENABLED = os.getenv("OCR_ENABLED", "1").lower() not in ("0", "false", "no")
+OCR_DPI = int(os.getenv("OCR_DPI", "200"))         # 200 reads cleaner than 300 on the samples
+OCR_MAX_PAGES = int(os.getenv("OCR_MAX_PAGES", "3"))
+OCR_FIELD_CONFIDENCE = 0.75   # offline OCR+regex fields are below CONFIDENCE_THRESHOLD => always HOLD
 
 # Visual pacing for the live run view (not counted in stage durations).
 DEMO_STAGE_DELAY_MS = int(os.getenv("DEMO_STAGE_DELAY_MS", "450"))

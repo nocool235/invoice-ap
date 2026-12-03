@@ -8,4 +8,6 @@ python-dotenv>=1.0
 pypdf>=5.0,<7.2  # 7.2 changed table text layout; breaks the offline regex extractor
 reportlab>=4.0
 Pillow>=10.0
+rapidocr-onnxruntime>=1.4   # local OCR for scanned PDFs (models bundled, no system install)
+pypdfium2>=4.0             # renders PDF pages to images for OCR
 pytest>=8.0

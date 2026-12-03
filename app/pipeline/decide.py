@@ -24,6 +24,7 @@ NEXT_STEPS = {
     "invoice_date": "Confirm the invoice date with the vendor.",
     "currency": "Confirm the exchange rate / PO currency with procurement.",
     "confidence": "Have a clerk verify the low-confidence fields against the PDF.",
+    "cross_check": "Have a clerk compare the flagged fields with the PDF and correct them before release.",
     "extraction": "Run with AI extraction enabled, or key the invoice in manually.",
     "vendor_approved": "Route to procurement: onboard the vendor or confirm the invoice is not fraudulent.",
     "vendor_tax_id": "Verify the vendor's GSTIN and bank details by phone before paying.",

@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import config, db
+from .pipeline import ocr
 from .pipeline.runner import STAGES, bus, start_run
 
 SAMPLES = [
@@ -39,6 +40,9 @@ MAX_UPLOAD = 20 * 1024 * 1024
 async def lifespan(_app):
     db.init()
     config.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    if not ocr.available():
+        print("WARNING: local OCR is unavailable (OCR_ENABLED=0, or rapidocr/pypdfium2/OpenCV failed to load). "
+              "Scanned invoices can't be read offline or cross-checked, so they will be HELD.", flush=True)
     yield
 
 
@@ -47,7 +51,8 @@ app = FastAPI(title="Invoice Decision Engine", lifespan=lifespan)
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "mode": "ai" if config.ai_enabled() else "offline", "model": config.MODEL}
+    return {"ok": True, "mode": "ai" if config.ai_enabled() else "offline", "model": config.MODEL,
+            "ocr": ocr.available()}
 
 
 @app.get("/api/config")

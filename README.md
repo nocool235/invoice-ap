@@ -29,9 +29,11 @@ Open http://localhost:8000.
 - `python -m pytest -q` runs 54 tests: the rules engine, an end-to-end offline run, and the AI path with a stubbed model.
 - `python scripts/run_samples.py` resets the demo data, runs all 6 samples, and prints a results table. Add `--offline` to force offline mode.
 
-**Which AI?** Set `GEMINI_API_KEY` to use Google Gemini (model via `GEMINI_MODEL`, default `gemini-3.6-flash`), or `ANTHROPIC_API_KEY` to use Claude. If both are set, Gemini wins unless `LLM_PROVIDER=anthropic`.
+**Which AI?** Set `GEMINI_API_KEY` to use Google Gemini (model via `GEMINI_MODEL`, default `gemini-3.5-flash-lite`), or `ANTHROPIC_API_KEY` to use Claude. If both are set, Gemini wins unless `LLM_PROVIDER=anthropic`.
 
-**No API key?** The app still runs. Text PDFs are read with pypdf and regex. Scanned PDFs go to HOLD with "needs AI extraction". The badge in the top bar shows which mode you're in.
+**No API key?** The app still runs. Text PDFs are read with pypdf and regex; scanned PDFs are read with local OCR (RapidOCR, no system install) and regex, and always held for a human to verify. The badge in the top bar shows which mode you're in.
+
+**AI output is checked against the page.** With AI on, the key fields the model returns (invoice number, GSTIN, PO, total, currency, date) must appear in the PDF's own text: the text layer, or OCR text for scans. Anything that doesn't is held as a possible misread or invention (`cross_check`).
 
 **Invoice dates are generated relative to today**, so if you demo months after generating, re-run `generate_data.py` to stay inside the 365-day rule.
 

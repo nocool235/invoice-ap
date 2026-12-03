@@ -217,6 +217,116 @@ def test_superseded_entries_are_ignored():
     assert check_duplicate(inv(invoice_number="INV-3000", total=9000), [gone])[0]["effect"] == "none"
 
 
+# ---------------- cross-check: AI extraction vs document text ----------------
+from app.pipeline.validate import cross_check  # noqa: E402
+
+OCR_TEXT = "GANGAPACKAGINGINDUSTRIES\nGSTIN:09AAGFG3456N1Z1\nInvoiceNo.:GPI-0388\nDate:27-11-2026\n" \
+           "Sub Total\n70,000.00\nTOTAL(RS.)\n82,600.00"
+
+
+def xc(**kw):
+    base = dict(invoice_number="GPI-0388", vendor_tax_id="09AAGFG3456N1Z1", invoice_date="2026-11-27",
+                po_number=None, currency="INR", total=82600)
+    return cross_check(base | kw, OCR_TEXT, "ocr")
+
+
+def test_cross_check_passes_despite_ocr_lost_spaces():
+    c = xc()
+    assert c["status"] == "pass" and c["effect"] == "none"
+
+
+@pytest.mark.parametrize("field,value,needle", [
+    ("total", 86200, "total"), ("invoice_number", "GPI-0383", "invoice number"),
+    ("vendor_tax_id", "09AAGFG3456N1Z9", "GSTIN") , ("invoice_date", "2026-11-21", "invoice date"),
+    ("po_number", "PO-2045", "PO number"), ("currency", "USD", "currency USD")])
+def test_cross_check_holds_values_not_on_the_page(field, value, needle):
+    c = xc(**{field: value})
+    assert c["effect"] == "hold", c
+    assert needle.lower() in c["detail"].lower() or field.replace("_", " ") in c["detail"]
+
+
+@pytest.mark.parametrize("printed", ["26-Nov-2026", "26/11/2026", "November 26, 2026", "26.11.2026", "2026-11-26",
+                                     "26 Nov 2026"])
+def test_cross_check_compares_dates_in_every_sample_format(printed):
+    ok = cross_check({"invoice_date": "2026-11-26"}, f"Invoice Date: {printed}", "text-layer")
+    assert ok["status"] == "pass" and "invoice_date" in ok["detail"]          # actually compared, not skipped
+    bad = cross_check({"invoice_date": "2026-11-25"}, f"Invoice Date: {printed}", "text-layer")
+    assert bad["effect"] == "hold" and "invoice date" in bad["detail"]
+
+
+def test_cross_check_flags_invented_currency():
+    c = cross_check({"currency": "INR", "total": 100}, "Invoice Total\n100.00", "text-layer")
+    assert c["effect"] == "hold" and "currency INR" in c["detail"]
+
+
+def test_cross_check_holds_without_document_text():
+    # a scan with no OCR text means nothing can vouch for the AI's reading -> human check
+    c = cross_check({"total": 1}, "", None)
+    assert c["effect"] == "hold" and "No independent document text" in c["detail"]
+
+
+TOTALS = "Invoice No: AB-7781\nDescription\nWidget\n2\n125.00\n250.00\nSub Total\n250.00\nGST @ 18%\n45.00\nGrand Total\n295.00"
+
+
+def test_cross_check_pins_line_amounts_and_subtotal():
+    ok = {"invoice_number": "AB-7781", "line_items": [{"line_total": 250}], "subtotal": 250, "total": 295}
+    assert cross_check(ok, TOTALS, "text-layer")["effect"] == "none"
+    c = cross_check(ok | {"line_items": [{"line_total": 260}]}, TOTALS, "text-layer")
+    assert c["effect"] == "hold" and "line 1 amount" in c["detail"]
+    c = cross_check(ok | {"subtotal": 260}, TOTALS, "text-layer")
+    assert c["effect"] == "hold" and "subtotal" in c["detail"]
+
+
+def test_cross_check_total_must_be_next_to_a_total_label():
+    # 250.00 is on the page, but as the Sub Total, not the Grand Total
+    c = cross_check({"total": 250}, TOTALS, "text-layer")
+    assert c["effect"] == "hold" and "not next to a 'Total' label" in c["detail"]
+
+
+def test_cross_check_invoice_number_must_be_a_whole_token_next_to_its_label():
+    text = "Invoice No: AB-7781\nBank A/c 5020007781\nGrand Total\n295.00"
+    assert cross_check({"invoice_number": "ab 7781"}, text, "text-layer")["effect"] == "none"   # spacing/case ok
+    assert cross_check({"invoice_number": "7781"}, text, "text-layer")["effect"] == "hold"      # inside A/c no.
+    assert cross_check({"invoice_number": "B-778"}, text, "text-layer")["effect"] == "hold"     # partial token
+
+
+def test_cross_check_short_invoice_number_needs_a_label():
+    unlabelled = "Ref 12\nQty 12\nTotal\n50.00"
+    c = cross_check({"invoice_number": "12"}, unlabelled, "text-layer")
+    assert c["effect"] == "hold" and "too short" in c["detail"]
+    assert cross_check({"invoice_number": "12"}, "Bill No. 12\nTotal\n50.00", "text-layer")["effect"] == "none"
+
+
+# ---------------- validate: scans and confidence ----------------
+from app.pipeline.validate import validate  # noqa: E402
+
+
+def vcheck(cid, **kw):
+    return next(c for c in validate(inv(**{k: v for k, v in kw.items() if k != "scanned"}),
+                                    scanned=kw.get("scanned", False)) if c["id"] == cid)
+
+
+def test_missing_critical_field_rejects_on_digital_but_holds_on_scan():
+    assert vcheck("required_fields", invoice_number=None)["effect"] == "reject"
+    c = vcheck("required_fields", invoice_number=None, scanned=True)
+    assert c["effect"] == "hold" and "illegible" in c["detail"]
+
+
+def test_confidence_outside_0_to_1_is_held():
+    conf = {k: 0.99 for k in ("vendor_name", "invoice_number", "invoice_date", "po_number", "currency",
+                               "line_items", "totals")}
+    assert vcheck("confidence", confidence=conf)["effect"] == "none"
+    c = vcheck("confidence", confidence=conf | {"totals": 95})
+    assert c["effect"] == "hold" and "Invalid confidence" in c["detail"]
+
+
+def test_offline_vendor_skips_document_title_lines():
+    from app.pipeline.extract import regex_extract
+    for title in ("TAX INVOICE", "Invoice", "ORIGINAL FOR RECIPIENT", "Bill of Supply"):
+        d = regex_extract(f"{title}\nSharma Office Supplies Pvt Ltd\nInvoice No: X1\nTotal\n100.00")
+        assert d["vendor_name"] == "Sharma Office Supplies Pvt Ltd", (title, d["vendor_name"])
+
+
 # ---------------- decision aggregation ----------------
 def c(effect):
     return {"effect": effect, "status": "pass" if effect == "none" else "fail"}
