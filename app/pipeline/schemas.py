@@ -25,6 +25,8 @@ class FieldConfidence(BaseModel):
 
 
 class InvoiceExtraction(BaseModel):
+    document_type: str = Field("invoice", description="'invoice', 'credit_note', 'debit_note' or 'proforma', "
+                                                      "from the document's printed title")
     vendor_name: Optional[str] = Field(None, description="Seller issuing the invoice (not the bill-to party)")
     vendor_tax_id: Optional[str] = Field(None, description="Seller GSTIN / VAT / tax ID as printed")
     invoice_number: Optional[str] = None
@@ -32,7 +34,9 @@ class InvoiceExtraction(BaseModel):
     po_number: Optional[str] = Field(None, description="Only if explicitly printed as a PO reference")
     currency: Optional[str] = Field(None, description="ISO code, e.g. INR")
     line_items: list[LineItem] = Field(default_factory=list)
-    subtotal: Optional[float] = None
+    subtotal: Optional[float] = Field(None, description="Sum of the line items, before any discount, as printed")
+    discount: Optional[float] = Field(None, description="Discount deducted before tax, as a positive number")
+    round_off: Optional[float] = Field(None, description="Printed round-off adjustment, signed (+0.15 / -0.40)")
     tax: Optional[float] = Field(None, description="Sum of all printed tax lines (CGST+SGST+IGST...)")
     total: Optional[float] = None
     confidence: FieldConfidence

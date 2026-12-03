@@ -24,6 +24,8 @@ Rules:
 - invoice_date: convert to ISO YYYY-MM-DD. Indian invoices use day-first dates (dd/mm/yyyy).
 - Amounts: plain numbers, no currency symbols or separators. Indian grouping 1,24,000 = 124000.
 - tax: the sum of all printed tax lines (CGST + SGST + IGST + cess...). If no tax line is printed, null.
+- document_type: from the printed title. "credit_note" for a Credit Note, "debit_note" for a Debit Note, "proforma" for a Proforma / Quotation, otherwise "invoice". For a credit note, invoice_number is the credit note's own number (not the invoice it refers to).
+- discount: a discount printed between the subtotal and the taxable value, as a positive number. round_off: a printed "Round Off" line, keeping its sign. null if not printed.
 - subtotal/total: as printed. Do NOT correct arithmetic errors and do NOT fill a missing total by adding things up — report what the document says.
 - line_items: one entry per printed row; null for any printed column that is missing.
 - currency: ISO code (INR if the document shows Rs., INR or ₹).
@@ -127,7 +129,7 @@ def _is_num(s: str) -> bool:
 
 
 _DOC_TITLE = re.compile(r"(?:(?:tax|gst|proforma|pro-forma|commercial|retail|sales)\s+)?(?:invoice|bill)"
-                        r"(?:\s+of\s+supply)?|cash\s+memo|(?:original|duplicate|triplicate)(?:\s+for\s+\w+)?"
+                        r"(?:\s+of\s+supply)?|(?:credit|debit)\s+note|cash\s+memo|(?:original|duplicate|triplicate)(?:\s+for\s+\w+)?"
                         r"|(?:invoice\s*)?\(?(?:original|duplicate|triplicate)[^)]*\)?|page\s+\d+(?:\s+of\s+\d+)?", re.I)
 
 
@@ -143,9 +145,18 @@ def regex_extract(text: str) -> dict:
 
     gstin = re.search(r"\b\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]\b", text)
 
+    # Document type from the title near the top of the first page
+    head = "\n".join(lines[:12]).lower()
+    doc_type = ("credit_note" if re.search(r"credit\s+note", head) else
+                "debit_note" if re.search(r"debit\s+note", head) else
+                "proforma" if re.search(r"pro-?\s?forma|quotation", head) else "invoice")
+
     inv_no = None
-    m = re.search(r"(?:Invoice\s*(?:No\.?|Number|#)|Bill\s*No\.?)\s*[:\-]?\s*\n?\s*([A-Z0-9][A-Z0-9/\-_.]*)",
-                  text, re.I)
+    # A credit/debit note's own number comes first: it also cites the invoice it adjusts.
+    m = re.search(r"(?:Credit|Debit)\s*Note\s*(?:No\.?|Number|#)\s*[:\-]?\s*\n?\s*([A-Z0-9][A-Z0-9/\-_.]*)",
+                  text, re.I) if doc_type in ("credit_note", "debit_note") else None
+    m = m or re.search(r"(?:Invoice\s*(?:No\.?|Number|#)|Bill\s*No\.?)\s*[:\-]?\s*\n?\s*([A-Z0-9][A-Z0-9/\-_.]*)",
+                       text, re.I)
     if m:
         inv_no = m.group(1).strip()
     conf["invoice_number"] = 0.9 if inv_no else 0.0
@@ -168,30 +179,44 @@ def regex_extract(text: str) -> dict:
     conf["currency"] = 0.9 if currency else 0.0
 
     # Totals block: label line followed by value (same line or next line)
-    subtotal = tax = total = None
+    subtotal = tax = total = taxable = discount = round_off = None
     tax_sum = 0.0
     tax_found = False
     for i, ln in enumerate(lines):
         low = ln.lower().rstrip(":")
-        val = None
+        val, negative = None, False
         m = re.search(r"(" + _NUM + r")\s*$", ln)
         label = low
-        if m and not _is_num(ln):
+        nxt = re.fullmatch(r"([+-]?)\s*(" + _NUM + r")", lines[i + 1].strip()) if i + 1 < len(lines) else None
+        if m and not _is_num(ln) and not re.fullmatch(r"[+-]\s*" + _NUM, ln.strip()):
             val = parse_amount(m.group(1))
             label = low[: m.start()].strip()
-        elif i + 1 < len(lines) and _is_num(lines[i + 1]):
-            val = parse_amount(lines[i + 1])
+            negative = ln[: m.start()].rstrip().endswith("-")
+        elif nxt:   # value printed on the line below its label, possibly signed (-1,618.95 / +0.15)
+            val = parse_amount(nxt.group(2))
+            negative = nxt.group(1) == "-"
         if val is None:
             continue
-        label = re.sub(r"\(.*?\)|inr|rs\.?|:", "", label).strip()
-        if label in ("sub total", "subtotal", "taxable value"):
+        label = re.sub(r"\(.*?\)|inr|rs\.?|:", "", label).strip(" +-")
+        if label in ("sub total", "subtotal"):
             subtotal = val
+        elif label == "taxable value":
+            taxable = val
+        elif "discount" in label:
+            discount = abs(val)
+        elif re.fullmatch(r"round(?:ing)?\s*off|rounding", label):
+            round_off = -val if negative else val
         elif re.match(r"^(c|s|i|u)?gst\b|^tax\b|^vat\b|^cess\b", label):
             tax_sum += val
             tax_found = True
-        elif label in ("grand total", "total amount due", "invoice total", "total", "amount payable"):
+        elif label in ("grand total", "total amount due", "invoice total", "total", "amount payable",
+                       "total credit", "total debit", "net payable"):
             total = val
     tax = round(tax_sum, 2) if tax_found else None
+    # 'Taxable Value' is the subtotal only when no separate 'Sub Total' is printed; after a
+    # discount it is subtotal - discount.
+    if subtotal is None and taxable is not None:
+        subtotal = round(taxable + (discount or 0), 2)
 
     # Line items: between the table header and the subtotal label
     items = []
@@ -219,9 +244,9 @@ def regex_extract(text: str) -> dict:
     conf["totals"] = 0.9 if total is not None else 0.0
 
     data = dict(
-        vendor_name=vendor, vendor_tax_id=gstin.group(0) if gstin else None, invoice_number=inv_no,
+        document_type=doc_type, vendor_name=vendor, vendor_tax_id=gstin.group(0) if gstin else None, invoice_number=inv_no,
         invoice_date=inv_date, po_number=po_number, currency=currency, line_items=items,
-        subtotal=subtotal, tax=tax, total=total, confidence=conf, document_quality="digital",
+        subtotal=subtotal, discount=discount, round_off=round_off, tax=tax, total=total, confidence=conf, document_quality="digital",
         notes="Extracted offline from the PDF text layer with pypdf + regex (no AI).",
     )
     data["fields_not_found"] = sorted(_missing(data))

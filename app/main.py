@@ -34,6 +34,16 @@ SAMPLES = [
      "desc": "Deccan Facility Mgmt, lines ≠ subtotal by ₹10,000"},
     {"file": "unknown_vendor.pdf", "title": "Unapproved vendor", "expect": "REJECT",
      "desc": "Orion Trading Co., not in vendor master"},
+    {"file": "credit_note.pdf", "title": "Credit note, not an invoice", "expect": "HOLD", "edge": True,
+     "desc": "Sharma, ₹40,120 credit for returned chairs; nothing to pay"},
+    {"file": "gstin_mismatch.pdf", "title": "Changed GSTIN & bank", "expect": "HOLD", "edge": True,
+     "desc": "Deccan, GSTIN off by one character, new bank account"},
+    {"file": "multi_page.pdf", "title": "Two-page invoice", "expect": "APPROVE", "edge": True,
+     "desc": "Nimbus Cloud, 30 line items, totals on page 2"},
+    {"file": "discount_roundoff.pdf", "title": "Discount & round-off", "expect": "APPROVE", "edge": True,
+     "desc": "Ganga, 5% trade discount, ₹0.15 rounded off"},
+    {"file": "wrong_vendor_po.pdf", "title": "Someone else's PO", "expect": "HOLD", "edge": True,
+     "desc": "Bluepeak quoting PO-2045, issued to Ganga Packaging"},
 ]
 MAX_UPLOAD = 20 * 1024 * 1024
 
@@ -43,8 +53,12 @@ async def lifespan(_app):
     db.init()
     config.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     if not ocr.available():
-        print("WARNING: local OCR is unavailable (OCR_ENABLED=0, or rapidocr/pypdfium2/OpenCV failed to load). "
+        why = config.OCR_DISABLED_REASON or "rapidocr/pypdfium2/OpenCV failed to load"
+        print(f"WARNING: local OCR is off ({why}). "
               "Scanned invoices can't be read offline or cross-checked, so they will be HELD.", flush=True)
+    print(f"Startup: AI {'on (' + config.MODEL + ')' if config.ai_enabled() else 'OFF - no API key found'}; "
+          f"OCR {'on' if ocr.available() else 'off'}; memory limit "
+          f"{str(config.MEMORY_LIMIT_MB) + ' MB' if config.MEMORY_LIMIT_MB else 'none'}", flush=True)
     yield
 
 
@@ -165,7 +179,7 @@ async def run_events(run_id: str):
         return StreamingResponse(replay(), media_type="text/event-stream")
 
     async def live():
-        offset = 0
+        offset, idle = 0, 0.0
         while True:
             events, done = bus.read(run_id, offset)
             for e in events:
@@ -173,6 +187,10 @@ async def run_events(run_id: str):
             offset += len(events)
             if done and not events:
                 break
+            idle = 0.0 if events else idle + 0.12
+            if idle >= 15:              # heartbeat so proxies don't drop the stream during a slow AI call
+                yield ": ping\n\n"
+                idle = 0.0
             await asyncio.sleep(0.12)
 
     return StreamingResponse(live(), media_type="text/event-stream",

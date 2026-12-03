@@ -113,6 +113,11 @@ Each of these is a judgment call, written down so it can be challenged.
 | `scanned_no_po.pdf` | Image-only, rotated, noisy | No text layer, no PO. Claude reads the scan and suggests PO-2045 (boxes) over PO-2046 (tape); rules verify it | **HOLD** |
 | `bad_math.pdf` | Boxed services invoice | Lines sum to ₹1,85,500 but the subtotal says ₹1,95,500 | **REJECT** |
 | `unknown_vendor.pdf` | Modern, red accent | Orion Trading Co., not in vendor master, cites a non-existent PO | **REJECT** |
+| `credit_note.pdf` | Classic, titled "Credit Note" | Sharma credits ₹40,120 for returned chairs. A credit is never payable, and it doesn't draw on the PO | **HOLD** |
+| `gstin_mismatch.pdf` | Boxed services invoice | Deccan's GSTIN is off by one character and the bank account has "changed" (classic invoice fraud) | **HOLD** |
+| `multi_page.pdf` | Two pages | Nimbus Cloud, 30 line items; the totals are only on page 2 | **APPROVE** |
+| `discount_roundoff.pdf` | Classic, blue accent | Ganga, 5% discount before tax and a ₹0.15 round-off: subtotal − discount + tax + round-off = total | **APPROVE** |
+| `wrong_vendor_po.pdf` | Modern | Bluepeak quotes PO-2045, which belongs to Ganga Packaging | **HOLD** |
 
 Each one reflects a real AP failure mode: overbilling hidden across split invoices, duplicate payment through formatting drift, documents without machine text or a PO, vendor arithmetic errors, and payee fraud.
 
@@ -149,5 +154,7 @@ The repo includes a `Dockerfile` and `railway.json`, so it can be hosted anywher
 
 Notes:
 - Run a single instance only. Live run updates are held in memory, and the database is SQLite.
-- Plan for about 1 GB of RAM, because local OCR of a scanned PDF briefly peaks near 650 MB.
+- Plan for about 1 GB of RAM, because local OCR of a scanned PDF briefly peaks near 600 MB (the app alone uses about 120 MB).
+- On a machine with less than 1 GB (for example Render's free 512 MB plan), the app turns OCR off by itself so it doesn't crash. Scanned invoices are then still read by the AI, but always held for a person to check. `OCR_ENABLED=1` or `0` forces OCR on or off.
+- The deploy log prints one `Startup:` line saying whether the AI and OCR are on.
 - The first build takes a few minutes, mostly to install the OCR packages.

@@ -42,6 +42,11 @@ def match_vendor(name: str | None, vendors: list[dict]) -> dict:
             "canonical_name": best["vendor_name"] if matched else (name or "")}
 
 
+def is_credit(inv: dict) -> bool:
+    dtype = (inv.get("document_type") or "").lower().replace(" ", "_").replace("-", "_")
+    return dtype.startswith("credit") or (inv.get("total") is not None and inv["total"] < 0)
+
+
 # --------------------------------------------------------------------------
 def check_vendor(inv: dict, vm: dict) -> list[dict]:
     out = []
@@ -94,6 +99,12 @@ def check_po(inv: dict, match: dict, vm: dict, billed_on_po: list[dict]) -> list
         out.append(check("po_vendor", "PO belongs to this vendor", "fail",
                          f"{po['po_number']} is issued to {po['vendor']}, not {inv.get('vendor_name')}.", "hold"))
 
+    if is_credit(inv):
+        # A credit reduces what we owe; it draws nothing from the PO, and crediting a closed
+        # PO (e.g. a return after final billing) is normal.
+        out.append(check("po_balance", "Within PO remaining balance", "skip",
+                         f"Credit note against {po['po_number']} ({po['status']}); it does not draw on the PO."))
+        return out
     if po["status"] != "open":
         out.append(check("po_open", "PO is open", "fail", f"{po['po_number']} is {po['status']}.", "hold"))
     else:

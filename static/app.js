@@ -29,6 +29,7 @@ const when = (iso) => {
 };
 const DEC_WORD = { APPROVE: "Approved", HOLD: "On hold", REJECT: "Rejected" };
 const STAMP = { APPROVE: "Approved", HOLD: "On hold", REJECT: "Rejected" };
+const DOC_TYPE = { credit_note: "Credit note", debit_note: "Debit note", proforma: "Proforma / quotation" };
 
 async function api(path, opts = {}) {
   const r = await fetch(path, opts);
@@ -63,34 +64,45 @@ window.addEventListener("hashchange", route);
 // ---------- page: new run ----------
 async function renderNew() {
   view.innerHTML = `
-    <div class="page-head"><div>
-      <h1>Process an invoice</h1>
-      <p class="muted">Drop in a vendor invoice PDF. AI reads it, then fixed rules check it against the PO book and decide: approve, hold for review, or reject. You can see every step.</p>
-    </div></div>
+    <section class="hero">
+      <h1>Check every invoice before it’s paid</h1>
+      <p>Drop in a vendor invoice. AI reads it, then fixed rules check it against your purchase orders and payment history and decide whether to approve it, hold it for review, or reject it. Every step is shown.</p>
+    </section>
+    <ol class="pipeline" aria-label="How an invoice is processed">
+      <li><span class="n">1</span><span class="t">Read</span><span class="d">AI extracts the fields, checked against the page text</span></li>
+      <li><span class="n">2</span><span class="t">Validate</span><span class="d">Required fields, arithmetic, dates, document type</span></li>
+      <li><span class="n">3</span><span class="t">Match PO</span><span class="d">Exact PO, or a suggestion that rules must verify</span></li>
+      <li><span class="n">4</span><span class="t">Apply rules</span><span class="d">Approved vendor, PO balance, duplicates</span></li>
+      <li><span class="n">5</span><span class="t">Decide</span><span class="d">Approve, hold or reject, with the reasons</span></li>
+    </ol>
     <div class="intake">
-      <section>
-        <h2 class="section-title">Sample invoices</h2>
-        <div class="samples" id="samples"><p class="muted">Loading…</p></div>
-      </section>
-      <section>
-        <h2 class="section-title">Your own PDF</h2>
+      <div id="samples"><p class="muted">Loading samples…</p></div>
+      <aside class="side">
         <label class="drop" id="drop" tabindex="0">
           <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M12 18v-6M9 15l3-3 3 3"/></svg>
-          <strong>Drop an invoice PDF here</strong>
-          <span class="muted small">or click to choose a file. Scanned PDFs work too.</span>
+          <strong>Process your own invoice</strong>
+          <span class="muted small">Drop a PDF here or click to choose one. Scans work too.</span>
           <input type="file" id="file" accept="application/pdf,.pdf" hidden>
         </label>
         <div class="rules-card" id="rules"></div>
-      </section>
+      </aside>
     </div>`;
   const samples = await api("/api/samples");
-  $("#samples").innerHTML = samples.map((s) => `
-    <button class="sample" data-file="${esc(s.file)}" data-expect="${s.expect}" type="button">
-      <span class="file">${esc(s.file)}</span>
+  const card = (s) => `
+    <button class="sample" data-file="${esc(s.file)}" type="button" aria-label="Process ${esc(s.title)} (expected: ${DEC_WORD[s.expect]})">
+      <span class="mini-stamp ${s.expect}" aria-hidden="true">${DEC_WORD[s.expect]}</span>
       <span class="title">${esc(s.title)}</span>
       <span class="desc">${esc(s.desc)}</span>
-      <span class="expect">Expected: ${DEC_WORD[s.expect]}</span>
-    </button>`).join("");
+      <span class="file">${esc(s.file)}</span>
+    </button>`;
+  const group = (title, note, list) => list.length ? `
+    <section class="sample-group">
+      <div class="group-head"><h2>${title}</h2><p>${note}</p></div>
+      <div class="samples">${list.map(card).join("")}</div>
+    </section>` : "";
+  $("#samples").innerHTML =
+    group("Everyday invoices", "One for each kind of decision.", samples.filter((s) => !s.edge)) +
+    group("Edge cases", "Documents that trip up simpler AP tools.", samples.filter((s) => s.edge));
   $("#samples").addEventListener("click", async (e) => {
     const b = e.target.closest(".sample"); if (!b) return;
     b.disabled = true;
@@ -116,12 +128,10 @@ async function renderNew() {
   cfg = cfg || await api("/api/config");
   $("#rules").innerHTML = `
     <h3>How decisions are made</h3>
-    <ul>
-      <li><b>Reject</b> if it's a duplicate of an invoice already processed, the vendor isn't approved, the totals don't add up, or the vendor, invoice number or total is missing.</li>
-      <li><b>Hold</b> if the PO was inferred, the PO balance is exceeded by more than ${cfg.po_tolerance_pct}%, it looks like a possible duplicate, extraction confidence is below ${cfg.confidence_threshold}, or supporting data is missing.</li>
-      <li><b>Approve</b> only when every check passes against an exact PO match.</li>
-      <li>Rounding tolerance ₹${cfg.rounding_tolerance}; invoices older than ${cfg.max_invoice_age_days} days are held.</li>
-    </ul>`;
+    <div class="rule-row REJECT"><b>Reject</b><span>An exact duplicate, an unapproved vendor, totals that don’t add up, or no vendor, invoice number or total.</span></div>
+    <div class="rule-row HOLD"><b>Hold</b><span>An inferred PO, more than ${cfg.po_tolerance_pct}% over the PO balance, a possible duplicate, a changed GSTIN, a credit note, or anything the AI read that isn’t on the page.</span></div>
+    <div class="rule-row APPROVE"><b>Approve</b><span>Only when every check passes against an exact PO match.</span></div>
+    <p class="rules-foot">Amounts may differ by up to ₹${cfg.rounding_tolerance} for rounding. Invoices older than ${cfg.max_invoice_age_days} days are held.</p>`;
 }
 
 // ---------- page: run (live) ----------
@@ -148,10 +158,17 @@ function renderRun(id) {
 
   const stepper = $("#stepper");
   const state = {};
+  let ended = false, retries = 0;
+  connect();
+
+  // The live stream can drop (slow free-tier servers, proxies cutting idle connections).
+  // Reconnecting is safe: the server replays the run's events from the start.
+  function connect() {
   const es = new EventSource(`/api/runs/${id}/events`);
   currentSource = es;
 
   es.onmessage = (msg) => {
+    retries = 0;
     const ev = JSON.parse(msg.data);
     if (ev.type === "run") {
       $("#run-title").textContent = ev.filename;
@@ -166,10 +183,17 @@ function renderRun(id) {
     } else if (ev.type === "error") {
       $("#decision").innerHTML = `<div class="callout warn">Processing error: ${esc(ev.message)}. The invoice was routed to manual review.</div>`;
     } else if (ev.type === "end") {
+      ended = true;
       es.close();
     }
   };
-  es.onerror = () => { es.close(); };
+  es.onerror = () => {
+    es.close();
+    if (ended || currentSource !== es || retries >= 30) return;
+    retries += 1;
+    setTimeout(() => { if (currentSource === es) connect(); }, Math.min(1000 * retries, 5000));
+  };
+  }
 }
 
 function stepHTML(i, s) {
@@ -238,6 +262,7 @@ function extractBody(r) {
   return `${warn}
     <div class="callout info">${r.scanned ? "Scanned image, no text layer. " : "Digital PDF. "}Read by ${src}.</div>
     <table class="kv">
+      ${d.document_type && d.document_type !== "invoice" ? `<tr><td>Document type</td><td><span class="tag amber">${esc(DOC_TYPE[d.document_type] || d.document_type)}</span></td><td></td></tr>` : ""}
       ${row("Vendor", d.vendor_name && esc(d.vendor_name), c.vendor_name)}
       ${row("Vendor GSTIN", d.vendor_tax_id && esc(d.vendor_tax_id))}
       ${row("Invoice number", d.invoice_number && esc(d.invoice_number), c.invoice_number)}
@@ -245,7 +270,9 @@ function extractBody(r) {
       ${row("PO number", d.po_number && esc(d.po_number), c.po_number)}
       ${row("Currency", d.currency && esc(d.currency), c.currency)}
       ${row("Subtotal", d.subtotal != null ? inr(d.subtotal) : null, c.totals)}
+      ${d.discount ? row("Discount", "−" + inr(Math.abs(d.discount))) : ""}
       ${row("Tax", d.tax != null ? inr(d.tax) : null)}
+      ${d.round_off ? row("Round-off", (d.round_off > 0 ? "+" : "") + inr(d.round_off)) : ""}
       ${row("Total", d.total != null ? `<b>${inr(d.total)}</b>` : null, c.totals)}
     </table>
     <div class="sub">Line items</div>
@@ -398,7 +425,9 @@ $("#reset").addEventListener("click", async () => {
 api("/api/health").then((h) => {
   const m = $("#mode");
   m.className = `mode ${h.mode}`;
-  m.textContent = h.mode === "ai" ? `AI: ${h.model}` : "Offline mode (no API key)";
+  m.textContent = h.mode === "ai" ? `AI on: ${h.model}` : "Offline: no API key";
+  m.title = h.mode === "ai" ? "Invoices are read by AI, then checked against the page text."
+    : "No API key is set, so invoices are read with offline text parsing and OCR.";
 });
 api("/api/config").then((c) => { cfg = c; });
 route();

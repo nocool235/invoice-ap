@@ -50,6 +50,27 @@ def validate(inv: dict, today: date | None = None, scanned: bool = False) -> lis
         out.append(check("optional_fields", "Supporting fields present", "pass",
                          "Date, currency, subtotal and line items are present."))
 
+    # 2b. Only a tax invoice is a request for payment. A credit note is money the vendor owes
+    #     us, a proforma is a quote: neither may be approved for payment automatically.
+    dtype = (inv.get("document_type") or "invoice").strip().lower().replace(" ", "_").replace("-", "_")
+    neg_total = inv.get("total") is not None and inv["total"] < 0
+    if dtype in ("credit_note", "creditnote") or neg_total:
+        out.append(check("document_type", "Document is a payable invoice", "fail",
+                         ("This is a credit note" if not neg_total or dtype.startswith("credit")
+                          else f"The total is negative ({inr(inv['total'])}), i.e. a credit")
+                         + ": the vendor owes us, so there is nothing to pay. Route it to AP to adjust "
+                         "against the vendor's open invoices.", "hold", document_type=dtype))
+    elif dtype in ("proforma", "pro_forma", "quotation", "estimate"):
+        out.append(check("document_type", "Document is a payable invoice", "fail",
+                         "This is a proforma / quotation, not a tax invoice; wait for the final invoice.",
+                         "hold", document_type=dtype))
+    elif dtype in ("debit_note", "debitnote"):
+        out.append(check("document_type", "Document is a payable invoice", "fail",
+                         "This is a debit note (an extra charge); confirm the charge with the buyer before paying.",
+                         "hold", document_type=dtype))
+    else:
+        out.append(check("document_type", "Document is a payable invoice", "pass", "Tax invoice."))
+
     # 3. Line arithmetic: qty x unit price = line total
     lines = inv.get("line_items") or []
     bad_lines = []
@@ -74,7 +95,13 @@ def validate(inv: dict, today: date | None = None, scanned: bool = False) -> lis
 
     # 4. Sum of lines = subtotal
     subtotal, tax, total = inv.get("subtotal"), inv.get("tax"), inv.get("total")
+    discount, round_off = abs(inv.get("discount") or 0), inv.get("round_off") or 0
     line_sum = round(sum((li.get("line_total") or 0) for li in lines), 2) if lines else None
+    if total is not None and total < 0:
+        # Credit notes are sometimes printed (or extracted) as negative amounts. The arithmetic
+        # is the same either way; the document_type check below holds them regardless.
+        subtotal, tax, total = (abs(v) if v is not None else None for v in (subtotal, tax, total))
+        line_sum = abs(line_sum) if line_sum is not None else None
     if line_sum is None or not all(li.get("line_total") is not None for li in lines):
         out.append(check("lines_vs_subtotal", "Line items add up to subtotal", "skip",
                          "Line totals not itemised; cannot reconcile to subtotal."))
@@ -90,21 +117,29 @@ def validate(inv: dict, today: date | None = None, scanned: bool = False) -> lis
         out.append(check("lines_vs_subtotal", "Line items add up to subtotal", "pass",
                          f"Line items sum to {inr(line_sum)} = subtotal.", line_sum=line_sum))
 
-    # 5. Subtotal + tax = total
+    # 5. Subtotal - discount + tax + round-off = total
     base = subtotal if subtotal is not None else line_sum
+    tot_label = "Subtotal + tax = total"
     if total is None or base is None:
-        out.append(check("total_reconciles", "Subtotal + tax = total", "skip",
+        out.append(check("total_reconciles", tot_label, "skip",
                          "Not enough figures printed to reconcile the total."))
     else:
-        expected = round(base + (tax or 0), 2)
+        expected = round(base - discount + (tax or 0) + round_off, 2)
+        sum_txt = (f"{inr(base)}" + (f" − discount {inr(discount)}" if discount else "")
+                   + f" + tax {inr(tax or 0)}"
+                   + (f" {'+' if round_off > 0 else '−'} round-off {inr(abs(round_off))}" if round_off else ""))
         if abs(expected - total) > TOL:
-            out.append(check("total_reconciles", "Subtotal + tax = total", "fail",
-                             f"{inr(base)} + tax {inr(tax or 0)} = {inr(expected)}, but invoice total is "
+            out.append(check("total_reconciles", tot_label, "fail",
+                             f"{sum_txt} = {inr(expected)}, but invoice total is "
                              f"{inr(total)} (difference {inr(total - expected)}).", "reject",
                              expected=expected, total=total))
+        elif abs(round_off) >= 1:
+            # A genuine round-off is under one rupee; a bigger one hides an unexplained amount.
+            out.append(check("total_reconciles", tot_label, "fail",
+                             f"{sum_txt} = {inr(total)}, but the round-off of {inr(abs(round_off))} is ₹1 or more; "
+                             "a rounding adjustment should be under a rupee.", "hold", round_off=round_off))
         else:
-            out.append(check("total_reconciles", "Subtotal + tax = total", "pass",
-                             f"{inr(base)} + tax {inr(tax or 0)} = {inr(total)}."))
+            out.append(check("total_reconciles", tot_label, "pass", f"{sum_txt} = {inr(total)}."))
 
     # 6. Invoice date sanity
     d = parse_date(inv.get("invoice_date"))
@@ -173,7 +208,7 @@ def _alnum(s) -> str:
 _TOTAL_LABEL = re.compile(r"grand\s*total|invoice\s*total|total\s*amount|amount\s*(?:due|payable)|net\s*payable"
                           r"|balance\s*due|\btotal\b", re.I)
 _NOT_TOTAL = re.compile(r"sub\s*-?\s*total|taxable|total\s*tax|tax\s*total|total\s*qty|total\s*quantity", re.I)
-_INVNO_LABEL = re.compile(r"(?:invoice|inv\.?|bill)\s*(?:no\b|no\.|number|num\b|#)", re.I)
+_INVNO_LABEL = re.compile(r"(?:invoice|inv\.?|bill|(?:credit|debit)\s*note)\s*(?:no\b|no\.|number|num\b|#)", re.I)
 _SHORT_INVNO = 4   # fewer alphanumerics than this can't be verified without a label
 
 
@@ -259,7 +294,7 @@ def cross_check(inv: dict, doc_text: str, source: str | None) -> dict:
     # Amounts
     if inv.get("total") is not None:
         checked.append("total")
-        t = round(float(inv["total"]), 2)
+        t = abs(round(float(inv["total"]), 2))
         labelled = _windows(lines, _TOTAL_LABEL, _NOT_TOTAL)
         if labelled:
             if not any(t in _amounts(w) for w in labelled):
@@ -270,10 +305,14 @@ def cross_check(inv: dict, doc_text: str, source: str | None) -> dict:
             notes.append("no 'Total' label found; total matched elsewhere on the page")
     if inv.get("subtotal") is not None:
         checked.append("subtotal")
-        if round(float(inv["subtotal"]), 2) not in amounts:
+        if abs(round(float(inv["subtotal"]), 2)) not in amounts:
             bad.append(f"subtotal {inr(inv['subtotal'])}")
+    if inv.get("discount"):
+        checked.append("discount")
+        if abs(round(float(inv["discount"]), 2)) not in amounts:
+            bad.append(f"discount {inr(abs(inv['discount']))}")
     line_bad = [f"line {i} amount {inr(li['line_total'])}" for i, li in enumerate(inv.get("line_items") or [], 1)
-                if li.get("line_total") is not None and round(float(li["line_total"]), 2) not in amounts]
+                if li.get("line_total") is not None and abs(round(float(li["line_total"]), 2)) not in amounts]
     if any(li.get("line_total") is not None for li in inv.get("line_items") or []):
         checked.append("line amounts")
     bad += line_bad
@@ -289,6 +328,16 @@ def cross_check(inv: dict, doc_text: str, source: str | None) -> dict:
         checked.append("invoice_date")
         if d not in dates:
             bad.append(f"invoice date {d.isoformat()}")
+
+    # Document type: a page titled 'Credit Note' must not be passed off as an invoice
+    head = "\n".join(lines[:12])
+    printed_type = ("credit_note" if re.search(r"credit\s*note", head, re.I) else
+                    "debit_note" if re.search(r"debit\s*note", head, re.I) else None)
+    if printed_type:
+        checked.append("document_type")
+        got = (inv.get("document_type") or "invoice").lower().replace(" ", "_").replace("-", "_")
+        if got != printed_type:
+            bad.append(f"document type '{got}' (the page is titled {printed_type.replace('_', ' ')})")
 
     note = (" Note: " + "; ".join(notes) + ".") if notes else ""
     if bad:

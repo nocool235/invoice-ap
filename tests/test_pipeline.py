@@ -10,7 +10,12 @@ from app.pipeline import llm, runner
 from app.pipeline.schemas import Explanation, FieldConfidence, InvoiceExtraction, LineItem, PoSuggestion
 
 SAMPLES = [("happy_path.pdf", "APPROVE"), ("split_po_part3.pdf", "HOLD"), ("near_duplicate.pdf", "HOLD"),
-           ("scanned_no_po.pdf", "HOLD"), ("bad_math.pdf", "REJECT"), ("unknown_vendor.pdf", "REJECT")]
+           ("scanned_no_po.pdf", "HOLD"), ("bad_math.pdf", "REJECT"), ("unknown_vendor.pdf", "REJECT"),
+           # edge cases
+           ("credit_note.pdf", "HOLD"), ("gstin_mismatch.pdf", "HOLD"), ("multi_page.pdf", "APPROVE"),
+           ("discount_roundoff.pdf", "APPROVE"), ("wrong_vendor_po.pdf", "HOLD")]
+EDGE_REASON = {"credit_note.pdf": ["document_type"], "gstin_mismatch.pdf": ["vendor_tax_id"],
+               "wrong_vendor_po.pdf": ["po_vendor"]}
 
 
 def run(db, fname):
@@ -25,7 +30,23 @@ def offline(monkeypatch):
 
 @pytest.mark.parametrize("fname,expected", SAMPLES)
 def test_offline_samples(fresh_db, offline, fname, expected):
-    assert run(fresh_db, fname)["decision"] == expected
+    r = run(fresh_db, fname)
+    assert r["decision"] == expected
+    if fname in EDGE_REASON:   # held for the intended reason, not an extraction accident
+        assert [x["id"] for x in r["result"]["reasons"] if x["id"] != "optional_fields"] == EDGE_REASON[fname]
+
+
+def test_multi_page_reads_every_line_and_draws_down_po(fresh_db, offline):
+    r = run(fresh_db, "multi_page.pdf")
+    inv = r["result"]["invoice"]
+    assert len(inv["line_items"]) == 30 and inv["total"] == 327001.6
+    assert fresh_db.get_po("PO-2042")["remaining_balance"] == round(450000 - 327001.6, 2)
+
+
+def test_credit_note_does_not_touch_po(fresh_db, offline):
+    before = fresh_db.get_po("PO-2048")["remaining_balance"]
+    run(fresh_db, "credit_note.pdf")
+    assert fresh_db.get_po("PO-2048")["remaining_balance"] == before
 
 
 def test_approval_draws_down_po_and_rerun_is_duplicate(fresh_db, offline):

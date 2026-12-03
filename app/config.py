@@ -51,7 +51,32 @@ CRITICAL_FIELDS = ("vendor_name", "invoice_number", "total")          # missing 
 NON_CRITICAL_FIELDS = ("invoice_date", "currency", "subtotal", "line_items")  # missing => HOLD
 
 # --- OCR for scanned PDFs (local; RapidOCR + pypdfium2) -----------------------
-OCR_ENABLED = os.getenv("OCR_ENABLED", "1").lower() not in ("0", "false", "no")
+OCR_MIN_MEMORY_MB = 1024   # OCR of one scanned page peaks around 600 MB
+
+
+def _memory_limit_mb() -> int | None:
+    """The container's memory limit (Linux cgroups), or None if there isn't one we can read."""
+    for f in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            raw = Path(f).read_text().strip()
+        except OSError:
+            continue
+        if raw.isdigit() and int(raw) < 1 << 60:   # 'max' or a huge number means unlimited
+            return int(raw) // (1 << 20)
+    return None
+
+
+# OCR_ENABLED=1 / 0 forces it on / off. Unset: on, unless the machine has under ~1 GB of RAM
+# (e.g. Render's free 512 MB plan), where running OCR would crash the server.
+_ocr_env = os.getenv("OCR_ENABLED", "").strip().lower()
+MEMORY_LIMIT_MB = _memory_limit_mb()
+if _ocr_env:
+    OCR_ENABLED = _ocr_env not in ("0", "false", "no", "off")
+    OCR_DISABLED_REASON = "" if OCR_ENABLED else "OCR_ENABLED=0"
+else:
+    OCR_ENABLED = MEMORY_LIMIT_MB is None or MEMORY_LIMIT_MB >= OCR_MIN_MEMORY_MB
+    OCR_DISABLED_REASON = "" if OCR_ENABLED else (
+        f"only {MEMORY_LIMIT_MB} MB of memory; OCR needs about {OCR_MIN_MEMORY_MB} MB")
 OCR_DPI = int(os.getenv("OCR_DPI", "200"))         # 200 reads cleaner than 300 on the samples
 OCR_MAX_PAGES = int(os.getenv("OCR_MAX_PAGES", "3"))
 OCR_FIELD_CONFIDENCE = 0.75   # offline OCR+regex fields are below CONFIDENCE_THRESHOLD => always HOLD

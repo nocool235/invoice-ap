@@ -18,7 +18,8 @@ DECISION_WORD = {"APPROVE": "Approved", "HOLD": "Held for review", "REJECT": "Re
 NEXT_STEPS = {
     "required_fields": "Ask the vendor to reissue the invoice with the missing details.",
     "optional_fields": "Key in or confirm the missing details before release.",
-    "line_math": "Return to vendor for a corrected invoice; do not pay the miscalculated amount.",
+    "document_type": "Send to AP: apply the credit against the vendor's open invoices, or wait for the final tax invoice.",
+    "line_math":"Return to vendor for a corrected invoice; do not pay the miscalculated amount.",
     "lines_vs_subtotal": "Return to vendor for a corrected invoice; do not pay the miscalculated amount.",
     "total_reconciles": "Return to vendor for a corrected invoice; do not pay the miscalculated amount.",
     "invoice_date": "Confirm the invoice date with the vendor.",

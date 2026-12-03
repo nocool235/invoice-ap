@@ -327,6 +327,83 @@ def test_offline_vendor_skips_document_title_lines():
         assert d["vendor_name"] == "Sharma Office Supplies Pvt Ltd", (title, d["vendor_name"])
 
 
+# ---------------- edge cases: discounts, round-off, credit notes ----------------
+def _by_id(checks):
+    return {x["id"]: x for x in checks}
+
+
+def test_discount_and_round_off_reconcile():
+    # 32,379 - 5% discount 1,618.95 = 30,760.05; +18% GST 5,536.80 = 36,296.85; round off +0.15 = 36,297
+    lines = [dict(description="Film", quantity=18, unit_price=1180.5, line_total=21249),
+             dict(description="Tape", quantity=120, unit_price=92.75, line_total=11130)]
+    ch = _by_id(validate(inv(line_items=lines, subtotal=32379, discount=1618.95, tax=5536.80,
+                             round_off=0.15, total=36297), TODAY))
+    assert ch["lines_vs_subtotal"]["status"] == "pass"
+    assert ch["total_reconciles"]["status"] == "pass" and "discount" in ch["total_reconciles"]["detail"]
+
+
+def test_discount_must_be_accounted_for():
+    # Same invoice without the discount recorded: the total doesn't reconcile
+    ch = _by_id(validate(inv(subtotal=1000, tax=171, total=1121), TODAY))
+    assert ch["total_reconciles"]["effect"] == "reject"
+    ch = _by_id(validate(inv(subtotal=1000, discount=50, tax=171, total=1121), TODAY))
+    assert ch["total_reconciles"]["status"] == "pass"
+
+
+def test_round_off_of_a_rupee_or_more_is_held():
+    ch = _by_id(validate(inv(tax=180, round_off=25, total=1205), TODAY))
+    assert ch["total_reconciles"]["effect"] == "hold" and "round-off" in ch["total_reconciles"]["detail"]
+
+
+@pytest.mark.parametrize("kw", [dict(document_type="credit_note"),
+                                dict(subtotal=-1000, tax=-180, total=-1180,
+                                     line_items=[dict(description="Return", quantity=-2, unit_price=500,
+                                                      line_total=-1000)])])
+def test_credit_notes_are_never_payable(kw):
+    ch = _by_id(validate(inv(**kw), TODAY))
+    assert ch["document_type"]["effect"] == "hold"
+    assert ch["total_reconciles"]["status"] == "pass"     # negative amounts still reconcile
+    assert decide(list(ch.values())) == "HOLD"
+
+
+@pytest.mark.parametrize("dtype,effect", [("invoice", "none"), ("proforma", "hold"), ("debit_note", "hold")])
+def test_document_types(dtype, effect):
+    assert _by_id(validate(inv(document_type=dtype), TODAY))["document_type"]["effect"] == effect
+
+
+def test_credit_note_skips_po_balance_and_open_checks():
+    po = {"po_number": "PO-2048", "vendor": "Kaveri Logistics LLP", "status": "closed",
+          "amount": 320000, "remaining_balance": 0}
+    out = check_po(inv(document_type="credit_note", total=40120), {"match_type": "exact", "po": po},
+                   {"canonical_name": "Kaveri Logistics LLP"}, [])
+    ids = {x["id"]: x for x in out}
+    assert "po_open" not in ids and ids["po_balance"]["status"] == "skip"
+
+
+def test_cross_check_catches_credit_note_passed_off_as_invoice():
+    text = "CREDIT NOTE\nAcme\nCredit Note No: CN-77\nTotal Credit\n1,180.00\nSub Total 1,000.00\n1,000.00 INR"
+    cc = cross_check(inv(invoice_number="CN-77", vendor_tax_id=None, po_number=None, invoice_date=None,
+                         document_type="invoice"), text, "text-layer")
+    assert cc["effect"] == "hold" and "document type" in cc["detail"]
+    cc = cross_check(inv(invoice_number="CN-77", vendor_tax_id=None, po_number=None, invoice_date=None,
+                         document_type="credit_note"), text, "text-layer")
+    assert cc["status"] == "pass"
+
+
+def test_offline_reader_handles_credit_notes_discounts_and_round_off():
+    from app.pipeline.extract import regex_extract
+    cn = regex_extract("Sharma Office Supplies Pvt Ltd\nCREDIT NOTE\nCredit Note No: SOS/CN/9\n"
+                       "Against Invoice: SOS/118\nSub Total\n34,000.00\nCGST @ 9%\n3,060.00\n"
+                       "SGST @ 9%\n3,060.00\nTotal Credit (INR)\n40,120.00")
+    assert (cn["document_type"], cn["invoice_number"], cn["total"]) == ("credit_note", "SOS/CN/9", 40120)
+    dr = regex_extract("Ganga\nInvoice No: G-1\nSub Total\n32,379.00\nLess: Discount (5%)\n-1,618.95\n"
+                       "Taxable Value\n30,760.05\nCGST @ 9%\n2,768.40\nSGST @ 9%\n2,768.40\n"
+                       "Round Off\n+0.15\nGrand Total (INR)\n36,297.00")
+    assert (dr["subtotal"], dr["discount"], dr["round_off"], dr["total"]) == (32379, 1618.95, 0.15, 36297)
+    neg = regex_extract("X\nInvoice No: 1\nTaxable Value\n100.00\nRound Off\n-0.40\nTotal\n117.60")
+    assert (neg["subtotal"], neg["round_off"]) == (100, -0.40)
+
+
 # ---------------- decision aggregation ----------------
 def c(effect):
     return {"effect": effect, "status": "pass" if effect == "none" else "fail"}
